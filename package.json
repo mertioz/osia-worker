@@ -37,5 +37,5 @@
   "dependencies": {
     "jose": "6.2.13"
   },
-  "license": "Apache-2.0"
+  "license": "MIT"
 }

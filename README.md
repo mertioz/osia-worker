@@ -226,13 +226,8 @@ Resolving an unknown (or expired) key returns `404 {"ok":false,"error":"not_foun
 | `README.md`      | This file. |
 | `.gitignore`     | Ignores `node_modules/`, `.wrangler/`, local secrets. |
 
-## License and visual identity
+## License
 
-OSIA-authored software in this revision is licensed under Apache License 2.0.
-Commercial reuse and integration are permitted; no OSIA branding approval is
-needed merely to reuse the code. See LICENSE and LICENSING.md.
-
-The OSIA name and visual identity are governed separately by TRADEMARKS.md.
-An offering sold under the OSIA identity requires prior written permission.
-Historical MIT grants remain valid; their text is preserved in
-LICENSES/MIT-legacy.txt. The admin favicon retains its existing MIT permission.
+Original OSIA Worker code, documentation and visual assets use the
+[MIT License](LICENSE), which permits commercial reuse. See [LICENSING.md](LICENSING.md)
+for dependency terms and earlier notices.
