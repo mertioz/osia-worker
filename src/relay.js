@@ -57,6 +57,12 @@ const TYPE_DISCONNECT = "DISCONNECT";
 const TYPE_ERROR = "ERROR";
 const TYPE_RECONNECT_RESUME = "RECONNECT_RESUME";
 const TYPE_E2E_CHUNK = "E2E_CHUNK";
+const TYPE_E2E_SIGNAL = "E2E_SIGNAL";
+const TYPE_E2E_SIGNAL_CHUNK = "E2E_SIGNAL_CHUNK";
+const DIRECT_SIGNAL_FIELDS = new Set([
+  "v", "type", "role", "pair_id", "seq", "ack", "e2e_version", "alg",
+  "kid", "priority", "final", "nonce", "ciphertext",
+]);
 
 const OAUTH_FLOW_PREFIX = "oauth:flow:";
 const OAUTH_MAILBOX_PREFIX = "oauth:mailbox:";
@@ -585,6 +591,10 @@ export class RelaySession extends DurableObject {
       return;
     }
 
+    if (!this.policy.applicationEnabled) {
+      if (this.handleDirectOnly(ws, meta, msg, messageBytes, now)) return;
+    }
+
     if (meta.protocol_version === VERSION_V2 &&
         msg.type === TYPE_RECONNECT_RESUME) {
       this.sendError(
@@ -669,6 +679,85 @@ export class RelaySession extends DurableObject {
     }
   }
 
+  handleDirectOnly(ws, meta, msg, bytes, now) {
+    const deny = () => {
+      this.sendError(ws, "application_relay_disabled", "Use direct LAN or WebRTC");
+      return true;
+    };
+    if (meta.protocol_version !== VERSION_V2) return deny();
+    if (msg.type === TYPE_PC_READY && msg.payload?.e2e === true) {
+      if (meta.role !== ROLE_PC || msg.payload.standby !== true) return deny();
+      if (!this.acceptSequence(ws, meta, msg)) return true;
+      const mobile = this.selectCurrentV2Socket(ROLE_MOBILE);
+      if (mobile) {
+        const other = readMeta(mobile);
+        for (const [socket, info, peer] of [[ws, meta, other], [mobile, other, meta]]) {
+          if (info.directSetup?.peer !== peer.generation) {
+            info.directSetup = { peer: peer.generation, since: now, frames: 0, bytes: 0 };
+            writeMeta(socket, info);
+          }
+        }
+      }
+      this.routeToPeer(ws, meta, msg);
+      return true;
+    }
+    const signalChunk = msg.type === TYPE_E2E_SIGNAL_CHUNK;
+    if (signalChunk || msg.type === TYPE_E2E_SIGNAL || msg.type === "E2E_FRAME") {
+      const setup = meta.directSetup;
+      const peer = this.selectCurrentV2Socket(peerRole(meta.role));
+      if (!setup || !peer || readMeta(peer).generation !== setup.peer ||
+          msg.priority !== "critical") {
+        if (setup && msg.type === "E2E_FRAME" && msg.priority !== "critical") {
+          // In particular, never forward a released client's relay commit or
+          // allow further untyped traffic from this attempted app session.
+          setup.legacyBlocked = true;
+          writeMeta(ws, meta);
+        }
+        return deny();
+      }
+      const wire = { ...msg, type: signalChunk ? TYPE_E2E_CHUNK : "E2E_FRAME" };
+      if (signalChunk) {
+        if (msg.total_bytes > 128 * 1024 || validateE2eChunkEnvelope(wire, {
+          serializedBytes: bytes, protocolVersion: VERSION_V2,
+        })) return deny();
+      } else if (msg.e2e_version !== 1 ||
+          msg.alg !== "CHACHA20-POLY1305" || typeof msg.final !== "boolean" ||
+          typeof msg.ciphertext !== "string" || !/^[A-Za-z0-9_-]+$/.test(msg.ciphertext) ||
+          !/^[A-Za-z0-9_-]{22}$/.test(msg.kid) || !/^[A-Za-z0-9_-]{16}$/.test(msg.nonce) ||
+          Object.keys(msg).length !== DIRECT_SIGNAL_FIELDS.size ||
+          !Object.keys(msg).every(key => DIRECT_SIGNAL_FIELDS.has(key))) return deny();
+
+      // Released v2 clients use critical E2E frames for direct negotiation.
+      // Their application activation request is always normal priority and can
+      // never reach the PC. Limit this compatibility window to one negotiation.
+      if (msg.type === "E2E_FRAME" && (setup.typed || setup.legacyBlocked || now - setup.since > 120_000 ||
+          setup.frames >= 128 || setup.bytes + bytes > 256 * 1024)) return deny();
+      const buckets = meta.guard_buckets ||= {};
+      if (!consumeTokenBucket(buckets, "direct_signals", 1, { capacity: 128, refillPerSecond: 2 }, now) ||
+          !consumeTokenBucket(buckets, "direct_signal_bytes", bytes, {
+            capacity: 256 * 1024, refillPerSecond: 4096,
+          }, now)) {
+        writeMeta(ws, meta);
+        return deny();
+      }
+      if (!this.acceptSequence(ws, meta, msg)) return true;
+      if (msg.type !== "E2E_FRAME") {
+        setup.typed = true;
+      } else {
+        setup.frames++;
+        setup.bytes += bytes;
+      }
+      writeMeta(ws, meta);
+      // Both released and new peers verify the original end-to-end envelope.
+      if (!signalChunk || this.trackChunkTransfer(ws, meta, wire, now)) {
+        this.routeToPeer(ws, meta, wire);
+      }
+      return true;
+    }
+    if (isPlaintextAppType(msg.type) || msg.type === TYPE_E2E_CHUNK) return deny();
+    return false;  // Existing authenticated handshake, ping and disconnect handling.
+  }
+
   async handlePairStart(ws, meta, msg) {
     if (meta.authenticated) {
       this.sendError(ws, "already_paired", "socket is already paired");
@@ -723,6 +812,7 @@ export class RelaySession extends DurableObject {
     if (this.rejectMixedProtocolPeers()) return;
 
     ws.send(JSON.stringify(envelope(TYPE_PAIR_CONFIRM, meta, {
+      application_relay_enabled: this.policy.applicationEnabled,
       max_frame_bytes: this.maxFrameBytes,
       max_batch_items: this.maxBatchItems,
       ...e2eChunkCapabilities(this.maxFrameBytes),
@@ -1682,7 +1772,8 @@ export default {
       return handleOAuthCallbackRequest(request, env);
     }
     if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true, service: "osia-relay" });
+      return json({ ok: true, service: "osia-relay",
+        application_relay_enabled: relayPolicy(env).applicationEnabled });
     }
 
     if (request.method !== "GET" || url.pathname !== "/ws") {
@@ -1698,6 +1789,10 @@ export default {
     const classification = classifyRelayUrl(url);
     if (classification.error) {
       return json({ ok: false, error: classification.error }, 400);
+    }
+
+    if (classification.protocolVersion === VERSION_V1 && !relayPolicy(env).applicationEnabled) {
+      return json({ ok: false, error: "application_relay_disabled" }, 403);
     }
 
     const guard = relayGuard(env, { requireExplicit: true });

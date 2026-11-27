@@ -10,6 +10,9 @@ BACKPRESSURE_BYTES = "262144"
 MAX_BATCH_ITEMS = "32"
 RELAY_GUARD_MODE = "enforce"
 RELAY_ACCEPT_NEW_SESSIONS = "true"
+# Pairing, OAuth callbacks and WebRTC signaling stay available. The application
+# relay must only be re-enabled at the project owner's explicit request.
+RELAY_APPLICATION_ENABLED = "false"
 RELAY_HANDSHAKE_TIMEOUT_MS = "10000"
 RELAY_PREAUTH_MESSAGES_PER_SECOND = "1"
 RELAY_PREAUTH_MESSAGE_BURST = "4"

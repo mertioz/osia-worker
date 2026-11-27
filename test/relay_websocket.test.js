@@ -571,6 +571,48 @@ describe("route-bound authentication", () => {
 });
 
 describe("protocol isolation and routing", () => {
+  it("keeps direct negotiation and blocks fallback on existing and new v2 clients", async () => {
+    const credentials = await pair();
+    const { pairId } = credentials;
+    const stub = env.RELAY_SESSION.getByName(pairId);
+    const pc = await openSocket(v2Url(pairId));
+    const mobile = await openSocket(v2Url(pairId));
+    await runInDurableObject(stub, (instance) => { instance.policy.applicationEnabled = false; });
+    expect((await authenticateV2(pc, credentials, "pc")).payload.application_relay_enabled).toBe(false);
+    await authenticateV2(mobile, credentials, "mobile");
+    const send = (socket, role, type, seq, extra = {}) =>
+      socket.ws.send(JSON.stringify(v2Message({ pairId, role, type, seq, ...extra })));
+    const encrypted = { e2e_version: 1, alg: "CHACHA20-POLY1305",
+      kid: "K".repeat(22), nonce: "N".repeat(16), priority: "critical", final: false,
+      ciphertext: "opaqueSignal" };
+    const rejected = async socket => expect(errorCode(await socket.inbox.waitFor(m => m.type === "ERROR")))
+      .toBe("application_relay_disabled");
+    send(pc, "pc", "E2E_FRAME", 2, encrypted);
+    await rejected(pc);
+    send(pc, "pc", "PC_READY", 3, { payload: { e2e: true, standby: true } });
+    await mobile.inbox.waitFor(m => m.type === "PC_READY" && m.payload?.standby);
+    send(pc, "pc", "E2E_FRAME", 4, encrypted);
+    expect((await mobile.inbox.waitFor(m => m.type === "E2E_FRAME")).ciphertext).toBe("opaqueSignal");
+    send(mobile, "mobile", "E2E_SIGNAL", 2, encrypted);
+    await pc.inbox.waitFor(m => m.type === "E2E_FRAME" && m.seq === 2);
+    send(mobile, "mobile", "E2E_FRAME", 3, encrypted);
+    await rejected(mobile);
+    send(mobile, "mobile", "E2E_FRAME", 4, { ...encrypted, priority: "normal" });
+    await rejected(mobile);
+    send(pc, "pc", "E2E_CHUNK", 5);
+    await rejected(pc);
+    send(pc, "pc", "FRAME", 6, { payload: { frame: { type: "get_models" } } });
+    await rejected(pc);
+    await mobile.inbox.expectNone(m => ["FRAME", "E2E_CHUNK"].includes(m.type));
+    const chunk = v2Chunk(credentials, { role: "pc", seq: 7, chunkId: "C".repeat(22) });
+    pc.ws.send(JSON.stringify({ ...chunk, type: "E2E_SIGNAL_CHUNK", priority: "critical" }));
+    expect((await mobile.inbox.waitFor(m => m.type === "E2E_CHUNK")).chunk_id).toBe(chunk.chunk_id);
+    const response = await relayWorker.fetch(new Request(v1Url(pairId, "pc", "test-device", "test-session"), {
+      headers: { Upgrade: "websocket" },
+    }), { ...env, RELAY_APPLICATION_ENABLED: "false" });
+    expect(response.status).toBe(403);
+  });
+
   it("preserves v1-to-v1 E2E routing", async () => {
     const credentials = await pair();
     const pcIdentity = { role: "pc", deviceId: "pc-device-1234", sessionId: "pc-session-1234" };

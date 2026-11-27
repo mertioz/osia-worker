@@ -151,6 +151,7 @@ export function relayPolicy(env = {}) {
   return {
     mode,
     publicMode: !privateMode,
+    applicationEnabled: env.RELAY_APPLICATION_ENABLED === "true",
     allowPlaintextAppFrames: privateMode && truthy(env.RELAY_ALLOW_PLAINTEXT),
   };
 }
