@@ -1,6 +1,6 @@
 {
   "name": "osia-rendezvous",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "OSIA rendezvous service (WOR-64) — maps a rendezvous key to a PC's current Cloudflare quick-tunnel URL so a phone holding the OSIA token can reach its own PC over the internet.",
   "type": "module",
@@ -37,5 +37,5 @@
   "dependencies": {
     "jose": "6.2.13"
   },
-  "license": "MIT"
+  "license": "Apache-2.0"
 }

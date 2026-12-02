@@ -229,5 +229,5 @@ Resolving an unknown (or expired) key returns `404 {"ok":false,"error":"not_foun
 ## License
 
 Original OSIA Worker code, documentation and visual assets use the
-[MIT License](LICENSE), which permits commercial reuse. See [LICENSING.md](LICENSING.md)
+[Apache License, Version 2.0](LICENSE), which permits commercial reuse. See [LICENSING.md](LICENSING.md)
 for dependency terms and earlier notices.
